@@ -1,0 +1,29 @@
+{
+  "name": "download-tax-invoices",
+  "version": "1.0.0",
+  "description": "Playwright automation script to download tax invoices from hoadondientu.gdt.gov.vn",
+  "type": "module",
+  "scripts": {
+    "start": "tsx download-invoices.ts",
+    "dev": "tsx download-invoices.ts",
+    "install:browsers": "playwright install chromium"
+  },
+  "keywords": [
+    "playwright",
+    "automation",
+    "tax",
+    "invoice",
+    "pdf"
+  ],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "@playwright/test": "^1.48.0",
+    "playwright": "^1.48.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}
