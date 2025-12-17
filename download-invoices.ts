@@ -131,43 +131,43 @@ function sanitizeFileName(s: string) {
 }
 
 async function openInvoiceFromSelectedRow(page: Page, printBtn: ReturnType<Page["locator"]>) {
-  // Click print button
+  // Wait for popup when clicking Print button
+  log(`⏳ Clicking print button and waiting for popup...`);
+  const popupPromise = page.context().waitForEvent('page', { timeout: 15000 });
+  
   await printBtn.click();
   
-  // Wait for modal to appear (Ant Design modal)
-  log(`⏳ Waiting for invoice modal to open...`);
-  const modal = page.locator('.ant-modal, [role="dialog"]').first();
+  // DON'T close modal here - it might kill the popup script or cause race conditions
+  // We will close the modal AFTER we are done with the popup
   
   try {
-    await modal.waitFor({ state: 'visible', timeout: 10000 });
-    log(`✅ Modal opened`);
-    
-    // Wait for modal content to load
+    const popup = await popupPromise;
+    await popup.waitForLoadState('domcontentloaded', { timeout: 30000 });
+    log(`✅ Print popup opened`);
+    return { invoicePage: popup, isModal: false };
+  } catch (e) {
+    log(`⚠️ No popup, checking if rendered in-page...`);
     await page.waitForTimeout(1000);
     
-    // Modal is in same page, just return page
-    return { invoicePage: page, isModal: true };
-  } catch (e) {
-    // Fallback: try popup if modal didn't appear
-    log(`⚠️ Modal not found, checking for popup...`);
-    const pages = page.context().pages();
-    if (pages.length > 1) {
-      const popup = pages[pages.length - 1];
-      await popup.waitForLoadState('domcontentloaded', { timeout: 10000 });
-      return { invoicePage: popup, isModal: false };
+    // Check if invoice rendered in same page
+    const isInvoiceHere = await page.locator("text=HOÁ ĐƠN").first().isVisible().catch(() => false);
+    if (isInvoiceHere) {
+      log(`✅ Invoice rendered in-page`);
+      return { invoicePage: page, isModal: false };
     }
     
-    throw new Error("Không mở được modal hoặc popup invoice");
+    throw new Error("Không mở được popup hoặc in-page invoice");
   }
 }
 
 async function saveInvoicePdf(invoicePage: Page, outPath: string) {
-  log(`📄 Preparing to save PDF...`);
+  log(`� Preparing to save PDF from invoice page...`);
   
-  // DON'T use emulateMedia when modal - it makes the whole page blank!
-  // PDF generation works fine without it
+  // invoicePage is now a popup/new tab with full invoice content
+  // Wait for content to fully load
+  await invoicePage.waitForTimeout(1000);
   
-  log(`💾 Generating PDF from page...`);
+  log(`💾 Generating PDF...`);
   await invoicePage.pdf({
     path: outPath,
     format: "A4",
@@ -176,23 +176,21 @@ async function saveInvoicePdf(invoicePage: Page, outPath: string) {
     margin: { top: "10mm", bottom: "10mm", left: "10mm", right: "10mm" },
   });
   
-  log(`✅ PDF generated successfully`);
+  log(`✅ PDF saved`);
 }
 
-async function closeInvoiceModal(page: Page, isModal: boolean) {
+async function closeInvoicePopup(page: Page, isModal: boolean) {
+  // Close popup/tab after PDF generation
   if (!isModal) {
-    // If it was a popup, close it
     const pages = page.context().pages();
     if (pages.length > 1) {
+      log(`🔽 Closing invoice popup...`);
       await pages[pages.length - 1].close().catch(() => {});
+      await page.waitForTimeout(300);
+      log(`✅ Popup closed`);
     }
-    return;
   }
-  
-  // For modal: DON'T close it! Just wait and move on to next row
-  // When we click next row, the modal will reload with new invoice
-  log(`✅ Modal left open (will reload on next row)`);
-  await page.waitForTimeout(500);
+  // If in-page invoice, no need to close anything
 }
 
 async function clickNextPageIfAvailable(page: Page, mode: Mode): Promise<boolean> {
@@ -214,8 +212,11 @@ async function clickNextPageIfAvailable(page: Page, mode: Mode): Promise<boolean
 async function processAllPages(page: Page, cfg: Config) {
   const processed = new Set<string>();
   const savedFiles: string[] = [];
-  const printBtn = page.getByRole('button').filter({ hasText: /^$/ }).nth(5);
-  log(`✓ Using print button selector: icon-only button nth(5)`);
+  
+  // Button "In hóa đơn" (Print Invoice) - nth(6) instead of nth(5) "Xem hóa đơn" (View)
+  // This button opens new tab with full invoice for complete PDF
+  const printBtn = page.getByRole('button').filter({ hasText: /^$/ }).nth(6);
+  log(`✓ Using PRINT button selector: icon-only button nth(6)`);
 
   let pageIndex = 1;
   while (true) {
@@ -282,7 +283,25 @@ async function processAllPages(page: Page, cfg: Config) {
           savedFiles.push(outPath);
 
           // Close modal or popup
-          await closeInvoiceModal(page, isModal);
+          await closeInvoicePopup(page, isModal);
+          
+          // CRITICAL: Ensure no modal is left on the main page (it blocks the next row click)
+          // Even if we used a popup, the main page might show a "Loading" or "View" modal
+          try {
+            const modal = page.locator('.ant-modal-wrap, .ant-modal-mask, .ant-modal').first();
+            if (await modal.isVisible({ timeout: 1000 }).catch(() => false)) {
+              log(`🧹 Cleaning up lingering modal on main page...`);
+              // Try clicking close button of the modal
+              await page.locator('.ant-modal-close').click({ timeout: 2000 }).catch(() => {});
+              // If still visible, try clicking backdrop
+              if (await modal.isVisible().catch(() => false)) {
+                 await page.mouse.click(50, 50);
+              }
+              await page.waitForTimeout(500);
+            }
+          } catch (e) {
+            // Ignore cleanup errors
+          }
 
           processed.add(key);
           ok = true;
@@ -347,20 +366,28 @@ async function main() {
     }
 
     await clickTab(page, cfg.mode);
-    await setDateRange(page, cfg.mode, cfg.fromDate, cfg.toDate);
-    await clickSearch(page, cfg.mode);
+    
+    // Loop for continuous use - user can run multiple searches
+    while (true) {
+      await setDateRange(page, cfg.mode, cfg.fromDate, cfg.toDate);
+      await clickSearch(page, cfg.mode);
 
-    const total = await readTotalResults(page, cfg.mode);
-    if (total === 0) {
-      log("✅ No invoices found");
-      return;
+      const total = await readTotalResults(page, cfg.mode);
+      if (total === 0) {
+        log("✅ No invoices found");
+      } else {
+        const result = await processAllPages(page, cfg);
+        log(`🎉 Done. Saved ${result.processedCount} PDFs.`);
+      }
+      
+      log(`\n📌 Set new dates and press Enter to search again, or Ctrl+C to exit.\n`);
+      const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+      await new Promise<void>((resolve) => rl.question("➡️  Press Enter to continue... ", () => resolve()));
+      rl.close();
     }
-
-    const result = await processAllPages(page, cfg);
-    log(`🎉 Done. Saved ${result.processedCount} PDFs.`);
-  } finally {
-    await context.close().catch(() => {});
-    await browser.close().catch(() => {});
+  } catch (error) {
+    log(`❌ Error: ${error}`);
+    throw error;
   }
 }
 
