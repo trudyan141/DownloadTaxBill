@@ -96,7 +96,7 @@ async function clickTab(page: Page, mode: Mode) {
 
 async function setDateRange(page: Page, mode: Mode, fromDate: string, toDate: string) {
   log(`📅 Please set dates manually: ${fromDate} -> ${toDate}`);
-  console.log(`\n📌 Set these dates in the form:\n   From: ${fromDate}\n   To: ${toDate}\n`);
+
   await waitEnter(`Press Enter after setting dates...`);
   log(`✅ Continuing...`);
 }

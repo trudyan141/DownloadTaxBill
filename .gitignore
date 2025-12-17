@@ -43,3 +43,6 @@ yarn-error.log*
 # Temporary
 *.tmp
 temp/
+
+# Security
+.auth-state.json
